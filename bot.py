@@ -159,9 +159,25 @@ def build_ass(
 # ══════════════════════════════════════════════════════════════════════════════
 
 def download_audio(track: str, artist: str, out_dir: str) -> str:
-    query = f"{artist} - {track} official audio"
+    """
+    Download audio via yt-dlp, trying multiple YouTube player clients.
+
+    Railway (and most cloud providers) run on datacenter IPs that YouTube
+    blocks with HTTP 403 for the default web player.  Requesting the stream
+    as an Android / iOS client returns a different, unblocked CDN URL.
+    We try three clients in order and stop at the first success.
+    """
+    query   = f"{artist} - {track} official audio"
     out_tpl = os.path.join(out_dir, "audio.%(ext)s")
-    cmd = [
+
+    # Each value is passed to --extractor-args
+    player_clients = [
+        "youtube:player_client=android",
+        "youtube:player_client=ios",
+        "youtube:player_client=mweb",
+    ]
+
+    base_cmd = [
         "yt-dlp",
         f"ytsearch1:{query}",
         "--extract-audio",
@@ -171,13 +187,29 @@ def download_audio(track: str, artist: str, out_dir: str) -> str:
         "--no-playlist",
         "--no-warnings",
         "--quiet",
+        "--format", "bestaudio/best",
     ]
-    logger.info("yt-dlp: %s", " ".join(cmd))
-    subprocess.run(cmd, check=True, capture_output=True, timeout=180)
-    candidates = list(Path(out_dir).glob("audio.*"))
-    if not candidates:
-        raise FileNotFoundError("yt-dlp produced no output file")
-    return str(candidates[0])
+
+    last_err: str = ""
+    for client in player_clients:
+        cmd = base_cmd + ["--extractor-args", client]
+        logger.info("yt-dlp attempt with %s", client)
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, timeout=180)
+            candidates = list(Path(out_dir).glob("audio.*"))
+            if candidates:
+                logger.info("Download succeeded with %s", client)
+                return str(candidates[0])
+        except subprocess.CalledProcessError as exc:
+            last_err = exc.stderr.decode(errors="replace")
+            logger.warning("yt-dlp failed (%s): %s", client, last_err[:300])
+            # Remove any partial file before retrying
+            for f in Path(out_dir).glob("audio.*"):
+                f.unlink(missing_ok=True)
+
+    raise RuntimeError(
+        f"All player clients failed to download audio.\nLast error: {last_err[:500]}"
+    )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -426,12 +458,11 @@ async def handle_timestamp(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 "✅ Done! Send another song to search for."
             )
 
-        except subprocess.CalledProcessError as exc:
-            stderr = exc.stderr.decode(errors="replace") if exc.stderr else ""
-            logger.error("yt-dlp error: %s", stderr)
+        except (subprocess.CalledProcessError, RuntimeError) as exc:
+            logger.error("Audio download error: %s", exc)
             await status.edit_text(
-                "❌ Could not download audio. The track may be unavailable on YouTube.\n"
-                "Try a more specific search."
+                "❌ Could not download audio from YouTube.\n"
+                "Try a more specific search or a different song."
             )
         except Exception as exc:
             logger.exception("Render error")
