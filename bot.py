@@ -470,7 +470,9 @@ def main() -> None:
             ],
         },
         fallbacks=[CommandHandler("cancel", cmd_cancel)],
-        allow_reentry=True,
+        # allow_reentry MUST be False (the default). When True, any text message
+        # matches the entry-point MessageHandler and re-triggers handle_search,
+        # even while the conversation is already in the TIMESTAMPING state.
     )
     app.add_handler(conv)
 
